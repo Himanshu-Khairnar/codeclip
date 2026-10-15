@@ -19,11 +19,15 @@ export const VIDEO_AUDIO_EXTENSIONS = new Set([
   "mp3", "wav", "ogg", "m4a", "flac", "aac",
 ]);
 
+/** Word / Excel / PowerPoint — previewed through the Office web viewer. */
+export const OFFICE_EXTENSIONS = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx"]);
+
 /** Extensions the clip viewer can render inline. */
 export const PREVIEW_EXTENSIONS = new Set([
   "jpg", "jpeg", "png", "gif", "webp", "svg",
   "mp4", "webm", "mp3", "wav", "ogg", "m4a", "flac",
   "pdf",
+  ...OFFICE_EXTENSIONS,
   "txt", "md", "csv", "json", "log", "js", "ts", "py", "html", "css", "xml", "yaml", "yml",
 ]);
 
@@ -49,6 +53,38 @@ export function getResourceType(filename: string): CloudinaryResourceType {
 
 export function isPdf(filename: string): boolean {
   return getFileExtension(filename) === "pdf";
+}
+
+export function isOfficeDoc(filename: string): boolean {
+  return OFFICE_EXTENSIONS.has(getFileExtension(filename));
+}
+
+/**
+ * Embed URL for Microsoft's public Office viewer. The file must be reachable
+ * by Microsoft's servers, which our Cloudinary delivery URLs are.
+ */
+export function officeViewerUrl(fileUrl: string): string {
+  return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`;
+}
+
+/**
+ * Validate a new display name for an uploaded file. The extension must stay
+ * the same so previews, icons and the stored Cloudinary asset keep matching.
+ * Returns the cleaned name, or an error message.
+ */
+export function validateRename(
+  current: string,
+  next: string
+): { ok: true; filename: string } | { ok: false; message: string } {
+  const cleaned = next.trim().split(/[/\\]/).pop()?.trim() || "";
+  if (!cleaned) return { ok: false, message: "File name can't be empty." };
+  if (cleaned.length > 255) return { ok: false, message: "File name is too long." };
+  if (cleaned === "." || cleaned === "..") return { ok: false, message: "That isn't a valid file name." };
+  if (getFileExtension(cleaned) !== getFileExtension(current)) {
+    const ext = getFileExtension(current);
+    return { ok: false, message: ext ? `Keep the .${ext} extension.` : "The file extension can't change." };
+  }
+  return { ok: true, filename: cleaned };
 }
 
 export function isPreviewable(filename: string, resourceType?: string): boolean {
@@ -93,6 +129,7 @@ const KIND_LABELS = [
   ["video", "video", "videos"],
   ["audio", "audio file", "audio files"],
   ["pdf", "PDF", "PDFs"],
+  ["document", "document", "documents"],
   ["other", "file", "files"],
 ] as const;
 
@@ -104,6 +141,7 @@ function fileKind(filename: string): FileKind {
   if (AUDIO_EXTENSIONS.has(ext)) return "audio";
   if (VIDEO_AUDIO_EXTENSIONS.has(ext)) return "video";
   if (ext === "pdf") return "pdf";
+  if (OFFICE_EXTENSIONS.has(ext)) return "document";
   return "other";
 }
 
