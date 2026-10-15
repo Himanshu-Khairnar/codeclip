@@ -9,7 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import {
   UploadCloud, CheckCircle2, ExternalLink, X, Info, Clock, History, Trash2,
-  KeyRound, Loader2, Plus, ArrowRight, Share2, Paperclip, FileText,
+  KeyRound, Loader2, Plus, ArrowRight, Share2, Paperclip, FileText, Eye,
 } from "lucide-react";
 import { FileIcon } from "@/components/file-icon";
 import { Panel, Field } from "@/components/panel";
@@ -17,7 +17,7 @@ import { CopyRow } from "@/components/code-badge";
 import { CopyButton } from "@/components/copy-button";
 import { Segmented } from "@/components/segmented";
 import { ConfirmButton } from "@/components/confirm-button";
-import { loadHistory, removeHistoryItem, saveHistoryItem, type HistoryItem } from "@/lib/history";
+import { historyKind, loadHistory, removeHistoryItem, saveHistoryItem, type HistoryItem, type HistoryKind } from "@/lib/history";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "@/lib/format";
 import { summarizeFiles, thumbnailUrl } from "@/lib/file-types";
@@ -47,6 +47,17 @@ interface CreatedClip {
 }
 
 type TabValue = "create" | "access" | "history";
+const TAB_VALUES: readonly TabValue[] = ["create", "access", "history"];
+const SECTION_PARAM = "section";
+
+const isTabValue = (v: string | null): v is TabValue => !!v && (TAB_VALUES as readonly string[]).includes(v);
+
+type HistoryFilter = "all" | HistoryKind;
+const HISTORY_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "created", label: "Created" },
+  { value: "accessed", label: "Opened" },
+] as const;
 
 const TABS = [
   { value: "create", label: "Create Clip", short: "Create", align: "max-sm:justify-start!", Icon: UploadCloud },
@@ -75,6 +86,7 @@ export default function Home() {
   const [qrCodeUrl, setQrCodeUrl] = useState("");
 
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
 
   const [shakeKey, setShakeKey] = useState(0);
 
@@ -96,7 +108,20 @@ export default function Home() {
   useEffect(() => {
     setHistory(loadHistory());
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
+    // `?section=create|access|history` deep-links straight to a tab.
+    const section = new URLSearchParams(window.location.search).get(SECTION_PARAM);
+    if (isTabValue(section)) setTab(section);
   }, []);
+
+  // Keep the URL in sync so a tab can be bookmarked or shared; the default
+  // tab keeps the URL clean. replaceState avoids a navigation per click.
+  const changeTab = (next: TabValue) => {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === "create") url.searchParams.delete(SECTION_PARAM);
+    else url.searchParams.set(SECTION_PARAM, next);
+    window.history.replaceState(window.history.state, "", url);
+  };
 
   // Keyboard shortcuts: Ctrl/⌘+Enter creates, "/" jumps to the access code.
   const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -316,6 +341,7 @@ export default function Home() {
 
     saveHistoryItem({
       code: generatedCode,
+      kind: "created",
       url: clipUrl,
       textSnippet: text.trim().slice(0, 80),
       fileCount: files.length,
@@ -499,17 +525,18 @@ export default function Home() {
       handleUpload();
     } else if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
-      setTab("access");
+      changeTab("access");
       requestAnimationFrame(() => accessInputRef.current?.focus());
     }
   };
 
   const clipUrl = code ? `${typeof window !== "undefined" ? window.location.origin : ""}/clip/${code}` : "";
+  const visibleHistory = historyFilter === "all" ? history : history.filter((h) => historyKind(h) === historyFilter);
 
   return (
     <div className="flex-1 w-full min-w-0 overflow-x-clip px-3 py-4 sm:px-6 sm:py-6">
       <div className="w-full max-w-3xl mx-auto min-w-0">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as TabValue)} orientation="vertical" className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start">
+        <Tabs value={tab} onValueChange={(v) => changeTab(v as TabValue)} orientation="vertical" className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start">
           <TabsList className="flex h-auto! w-full shrink-0 flex-row max-sm:flex-row! gap-1 rounded-xl border border-border bg-card p-1.5 sm:w-44 sm:flex-col">
             {TABS.map(({ value, label, short, align, Icon }) => (
               <TabsTrigger key={value} value={value} className={`${TAB_TRIGGER_CLASS} ${align}`}>
@@ -776,17 +803,6 @@ export default function Home() {
                     autoComplete="one-time-code"
                     required
                   />
-                  <div className="flex justify-center gap-1.5 pt-1" aria-hidden>
-                    {[0, 1, 2, 3].map((i) => (
-                      <span
-                        key={i}
-                        className={cn(
-                          "h-1 w-6 rounded-full transition-[background-color,transform] duration-200 ease-out",
-                          i < accessCode.length ? "bg-primary scale-x-100" : "bg-border scale-x-75"
-                        )}
-                      />
-                    ))}
-                  </div>
                 </Field>
                 <Button type="submit" className="group w-full h-10 rounded-md shadow-sm" disabled={accessCode.length !== 4}>
                   Access Now
@@ -800,19 +816,33 @@ export default function Home() {
             <Panel
               title="Recent Clips"
               icon={<History className="w-4 h-4" />}
-              description="Clips you created on this device (stored locally)."
+              description="Clips you created or opened on this device (stored locally)."
               contentClassName="space-y-2"
               className="animate-in fade-in"
             >
-                {history.length === 0 ? (
+                {history.length > 0 && (
+                  <Segmented
+                    ariaLabel="Filter history"
+                    options={HISTORY_FILTERS}
+                    value={historyFilter}
+                    onChange={setHistoryFilter}
+                    className="w-full sm:w-64"
+                    itemClassName="h-7 text-xs"
+                  />
+                )}
+                {visibleHistory.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 py-8 text-center animate-fade">
                     <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted">
                       <History className="h-5 w-5 text-muted-foreground" />
                     </div>
-                    <p className="text-sm text-muted-foreground">No clips created yet on this device.</p>
+                    <p className="text-sm text-muted-foreground">
+                      {history.length === 0
+                        ? "No clips created or opened yet on this device."
+                        : historyFilter === "created" ? "No clips created on this device." : "No clips opened on this device."}
+                    </p>
                   </div>
                 ) : (
-                  history.map((item, idx) => (
+                  visibleHistory.map((item, idx) => (
                     <div key={item.code} className="flex items-center gap-2 sm:gap-3 bg-muted/40 border border-border rounded-md px-3 py-2.5 transition-[background-color,border-color] duration-150 hover:bg-muted/70 hover:border-primary/30 animate-rise" style={{ animationDelay: `${Math.min(idx * 40, 200)}ms` }}>
                       <button type="button" className="flex flex-1 min-w-0 items-center gap-3 cursor-pointer text-left rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => router.push(`/clip/${item.code}`)}>
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background">
@@ -828,8 +858,17 @@ export default function Home() {
                         <div className="flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-mono font-bold text-sm tracking-widest text-primary shrink-0">{item.code}</span>
+                          <span className={cn(
+                            "inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium uppercase tracking-wide",
+                            historyKind(item) === "created"
+                              ? "border-primary/30 bg-primary/10 text-primary"
+                              : "border-border bg-muted text-muted-foreground"
+                          )}>
+                            {historyKind(item) === "created" ? <UploadCloud className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5" />}
+                            {historyKind(item) === "created" ? "Created" : "Opened"}
+                          </span>
                           <span className="text-[11px] text-muted-foreground break-all">
-                            {new Date(item.createdAt).toLocaleString('en-US')}
+                            {new Date(item.accessedAt ?? item.createdAt).toLocaleString('en-US')}
                           </span>
                         </div>
                         {item.textSnippet && <p className="text-xs text-muted-foreground truncate mt-0.5 pr-1">{item.textSnippet}</p>}
