@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   Download, AlertTriangle, ArrowLeft, FileArchive, FileCode,
   Eye, EyeOff, Loader2, CalendarDays, Clock, Trash2, Pencil, BarChart3, Maximize2,
+  ChevronUp, ChevronDown, Code2, Check, X,
 } from "lucide-react";
 import { FileIcon } from "@/components/file-icon";
 import { CodeBadge } from "@/components/code-badge";
@@ -15,12 +16,15 @@ import { CopyButton } from "@/components/copy-button";
 import { Segmented } from "@/components/segmented";
 import { ConfirmButton } from "@/components/confirm-button";
 import { CodeView, languageForFilename } from "@/components/code-view";
+import { PdfView } from "@/components/pdf-view";
+import { OfficeView } from "@/components/office-view";
+import { Input } from "@/components/ui/input";
 import { Lightbox } from "@/components/lightbox";
 import { Textarea } from "@/components/ui/textarea";
-import { ownerHeaders, removeHistoryItem } from "@/lib/history";
+import { ownerHeaders, recordAccessedClip, removeHistoryItem } from "@/lib/history";
 import { MAX_TEXT_LENGTH } from "@/lib/limits";
 import { formatBytes } from "@/lib/format";
-import { isPdf, isPreviewable, isTextPreview } from "@/lib/file-types";
+import { isOfficeDoc, isPdf, isPreviewable, isTextPreview, summarizeFiles, thumbnailUrl, validateRename } from "@/lib/file-types";
 import { Skeleton } from "@/components/ui/skeleton";
 import Link from "next/link";
 import { format } from "date-fns";
@@ -60,9 +64,9 @@ const sameFiles = (a: ClipFile[], b: ClipFile[]) =>
 
 type TextView = "preview" | "code" | "raw";
 const TEXT_VIEWS = [
-    { value: "preview", label: "Preview" },
+    { value: "raw", label: "Text" },
+    { value: "preview", label: "Markdown" },
     { value: "code", label: "Code" },
-    { value: "raw", label: "Raw" },
 ] as const;
 
 export default function ClipPage({ params }: { params: Promise<{ code: string }> }) {
@@ -76,11 +80,15 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
     const [downloadingMap, setDownloadingMap] = useState<Record<string, boolean>>({});
     const [downloadingAll, setDownloadingAll] = useState(false);
     const [previewFileIndex, setPreviewFileIndex] = useState<number | null>(null);
-    const [textView, setTextView] = useState<TextView>("preview");
+    const [textView, setTextView] = useState<TextView>("raw");
     const [textFilePreviews, setTextFilePreviews] = useState<Record<string, string>>({});
 
     const [timeLeft, setTimeLeft] = useState<{ d: number; h: number; m: number; s: number } | null>(null);
     const [deletingFile, setDeletingFile] = useState<string | null>(null);
+    const [renamingKey, setRenamingKey] = useState<string | null>(null);
+    const [renameDraft, setRenameDraft] = useState("");
+    const [savingRename, setSavingRename] = useState(false);
+    const [reordering, setReordering] = useState(false);
 
     // Owner editing
     const [editing, setEditing] = useState(false);
@@ -116,6 +124,15 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
             }
 
             setData(resData);
+            // Keep this device's local history in sync with what it opened.
+            const files: ClipFile[] = resData.files || [];
+            const firstImage = files.find((f) => f.resourceType === "image");
+            recordAccessedClip({
+                ...resData,
+                files,
+                fileSummary: summarizeFiles(files.map((f) => f.filename)),
+                thumbnail: firstImage ? thumbnailUrl(firstImage.path) : undefined,
+            });
         } catch (err) {
             console.error(err);
             setError("Clip not found or expired.");
@@ -328,6 +345,86 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
         }
     };
 
+    const startRename = (file: ClipFile) => {
+        if (!file.key) return;
+        setRenamingKey(file.key);
+        setRenameDraft(file.filename);
+    };
+
+    const cancelRename = () => {
+        setRenamingKey(null);
+        setRenameDraft("");
+    };
+
+    const saveRename = async () => {
+        if (!data || !renamingKey || savingRename) return;
+        const file = data.files.find((f) => f.key === renamingKey);
+        if (!file) return cancelRename();
+        const check = validateRename(file.filename, renameDraft);
+        if (!check.ok) {
+            toast.error(check.message);
+            return;
+        }
+        if (check.filename === file.filename) return cancelRename();
+
+        mutationRef.current++;
+        setSavingRename(true);
+        try {
+            const res = await fetch(`/api/clip/${code}/file`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json", ...authHeaders() },
+                body: JSON.stringify({ key: renamingKey, filename: check.filename }),
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(body?.message || "Rename failed");
+            setData((prev) => prev
+                ? { ...prev, files: prev.files.map((f) => f.key === renamingKey ? { ...f, filename: body.filename } : f) }
+                : prev);
+            toast.success("File renamed");
+            cancelRename();
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Rename failed");
+        } finally {
+            mutationRef.current++;
+            setSavingRename(false);
+        }
+    };
+
+    const moveFile = async (index: number, direction: -1 | 1) => {
+        if (!data || reordering) return;
+        const target = index + direction;
+        if (target < 0 || target >= data.files.length) return;
+        if (data.files.some((f) => !f.key)) {
+            toast.error("These files can't be reordered.");
+            return;
+        }
+        const files = [...data.files];
+        [files[index], files[target]] = [files[target], files[index]];
+        const previous = data.files;
+
+        mutationRef.current++;
+        setReordering(true);
+        setData((prev) => prev ? { ...prev, files } : prev);
+        // Keep the open preview attached to the same file.
+        setPreviewFileIndex((p) => p === index ? target : p === target ? index : p);
+        try {
+            const res = await fetch(`/api/clip/${code}/file`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json", ...authHeaders() },
+                body: JSON.stringify({ order: files.map((f) => f.key) }),
+            });
+            const body = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(body?.message || "Reorder failed");
+        } catch (e) {
+            setData((prev) => prev ? { ...prev, files: previous } : prev);
+            setPreviewFileIndex(null);
+            toast.error(e instanceof Error ? e.message : "Reorder failed");
+        } finally {
+            mutationRef.current++;
+            setReordering(false);
+        }
+    };
+
     const handleDownloadZip = async () => {
         if (!data?.files || data.files.length === 0 || downloadingAll) return;
         setDownloadingAll(true);
@@ -487,35 +584,47 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
 
                         {data.text && !editing && (
                             <Card className="border-border shadow-sm rounded-xl overflow-hidden">
-                                <CardHeader className="pb-3 border-b bg-muted/30 px-4 sm:px-6">
-                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                        <CardTitle className="text-base sm:text-lg flex items-center gap-2">
-                                            <FileCode className="w-4 h-4 text-primary" /> Text Content
+                                <CardHeader className="pb-3 border-b bg-muted/30 px-4 sm:px-6 gap-3">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <CardTitle className="text-base sm:text-lg flex items-center gap-2 min-w-0">
+                                            <FileCode className="w-4 h-4 text-primary shrink-0" /> <span className="truncate">Text Content</span>
                                         </CardTitle>
-                                        <div className="flex gap-2 self-stretch sm:self-auto flex-wrap">
-                                            <Segmented
-                                                ariaLabel="Text view"
-                                                options={TEXT_VIEWS}
-                                                value={textView}
-                                                onChange={setTextView}
-                                                className="w-52"
-                                                itemClassName="h-7 text-xs"
-                                            />
-                                            <Button variant="ghost" size="sm" onClick={downloadTextAsFile} className="h-8 flex-1 sm:flex-none text-xs sm:text-sm">
-                                                <Download className="w-4 h-4 mr-1 sm:mr-2" /> .txt
-                                            </Button>
+                                        {/* Action group: icon-only on phones, labelled on larger screens. */}
+                                        <div className="flex shrink-0 items-center rounded-md border border-border bg-card/60 p-0.5 [&>*+*]:border-l [&>*+*]:border-border/70 [&>*]:rounded-sm">
                                             <CopyButton
                                                 value={data.text}
                                                 successMessage="Text copied to clipboard!"
                                                 size="sm"
                                                 title="Copy text"
-                                                iconClassName="size-4"
-                                                className="h-8 flex-1 sm:flex-none text-xs sm:text-sm"
+                                                iconClassName="size-3.5"
+                                                className="h-7 px-2 text-xs"
                                             >
-                                                Copy
+                                                <span className="hidden sm:inline">Copy</span>
                                             </CopyButton>
+                                            <CopyButton
+                                                value={"```\n" + data.text.replace(/\n?$/, "\n") + "```"}
+                                                successMessage="Copied as a Markdown code block"
+                                                size="sm"
+                                                title="Copy as Markdown code block"
+                                                iconClassName="size-3.5"
+                                                className="h-7 px-2 text-xs"
+                                            >
+                                                <span className="hidden sm:inline">Code block</span>
+                                                <Code2 className="size-3.5 sm:hidden" />
+                                            </CopyButton>
+                                            <Button variant="ghost" size="sm" onClick={downloadTextAsFile} title="Download as .txt" className="h-7 px-2 text-xs">
+                                                <Download className="size-3.5" /> <span className="hidden sm:inline">.txt</span>
+                                            </Button>
                                         </div>
                                     </div>
+                                    <Segmented
+                                        ariaLabel="Text view"
+                                        options={TEXT_VIEWS}
+                                        value={textView}
+                                        onChange={setTextView}
+                                        className="w-full sm:w-64"
+                                        itemClassName="h-7 text-xs"
+                                    />
                                 </CardHeader>
                                 <CardContent key={textView} className="pt-4 px-4 sm:px-6 animate-fade">
                                     {textView === "code" ? (
@@ -574,7 +683,48 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
                                                             </div>
 
                                                             <div className="flex-1 min-w-0">
-                                                                <p className="font-medium text-sm truncate pr-2" title={file.filename}>{file.filename}</p>
+                                                                {renamingKey && renamingKey === file.key ? (
+                                                                    <div className="flex items-center gap-1 animate-fade">
+                                                                        <Input
+                                                                            autoFocus
+                                                                            value={renameDraft}
+                                                                            onChange={(e) => setRenameDraft(e.target.value)}
+                                                                            onKeyDown={(e) => {
+                                                                                if (e.key === "Enter") { e.preventDefault(); saveRename(); }
+                                                                                if (e.key === "Escape") cancelRename();
+                                                                            }}
+                                                                            onFocus={(e) => {
+                                                                                // Select the base name, leave the extension alone.
+                                                                                const dot = e.target.value.lastIndexOf(".");
+                                                                                e.target.setSelectionRange(0, dot > 0 ? dot : e.target.value.length);
+                                                                            }}
+                                                                            disabled={savingRename}
+                                                                            aria-label="New file name"
+                                                                            className="h-8 text-sm font-medium"
+                                                                        />
+                                                                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-emerald-600 hover:text-emerald-600 active:scale-90 transition-transform" onClick={saveRename} disabled={savingRename} title="Save name">
+                                                                            {savingRename ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-4 h-4" />}
+                                                                        </Button>
+                                                                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 active:scale-90 transition-transform" onClick={cancelRename} disabled={savingRename} title="Cancel">
+                                                                            <X className="w-4 h-4" />
+                                                                        </Button>
+                                                                    </div>
+                                                                ) : (
+                                                                    <p className="font-medium text-sm truncate pr-2 flex items-center gap-1 min-w-0" title={file.filename}>
+                                                                        <span className="truncate">{file.filename}</span>
+                                                                        {data.isOwner && file.key && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => startRename(file)}
+                                                                                className="shrink-0 rounded p-0.5 text-muted-foreground opacity-60 transition-[opacity,color,transform] duration-150 hover:opacity-100 hover:text-foreground active:scale-90 focus-visible:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                                                                title="Rename file"
+                                                                                aria-label={`Rename ${file.filename}`}
+                                                                            >
+                                                                                <Pencil className="w-3 h-3" />
+                                                                            </button>
+                                                                        )}
+                                                                    </p>
+                                                                )}
                                                                 <div className="flex items-center gap-2 text-xs text-muted-foreground mt-1 flex-wrap">
                                                                     <span>{formatSize(file.size)}</span>
                                                                     <span className="w-1 h-1 rounded-full bg-muted-foreground/50 hidden sm:block" />
@@ -584,6 +734,30 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
                                                         </div>
 
                                                         <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                                                            {data.isOwner && data.files.length > 1 && (
+                                                                <div className="flex flex-col -my-1 shrink-0" aria-label="Reorder">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => moveFile(index, -1)}
+                                                                        disabled={index === 0 || reordering}
+                                                                        className="rounded p-0.5 text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground active:scale-90 disabled:opacity-30 disabled:active:scale-100 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                                                        title="Move up"
+                                                                        aria-label={`Move ${file.filename} up`}
+                                                                    >
+                                                                        <ChevronUp className="w-4 h-4" />
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => moveFile(index, 1)}
+                                                                        disabled={index === data.files.length - 1 || reordering}
+                                                                        className="rounded p-0.5 text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground active:scale-90 disabled:opacity-30 disabled:active:scale-100 outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                                                        title="Move down"
+                                                                        aria-label={`Move ${file.filename} down`}
+                                                                    >
+                                                                        <ChevronDown className="w-4 h-4" />
+                                                                    </button>
+                                                                </div>
+                                                            )}
                                                             {isPreviewable(file.filename, file.resourceType) && (
                                                                 <Button
                                                                     variant="outline"
@@ -659,7 +833,10 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
                                                                 />
                                                             )}
                                                             {isPdf(file.filename) && (
-                                                                <iframe src={file.path} title={file.filename} className="w-full h-[60vh] sm:h-[500px] rounded-md border border-border bg-white" />
+                                                                <PdfView src={file.path} filename={file.filename} />
+                                                            )}
+                                                            {isOfficeDoc(file.filename) && (
+                                                                <OfficeView src={file.path} filename={file.filename} />
                                                             )}
                                                             {isTextPreview(file.filename) && (
                                                                 textFilePreviews[file.filename] === undefined || !textFilePreviews[file.filename] ? (
@@ -674,7 +851,7 @@ export default function ClipPage({ params }: { params: Promise<{ code: string }>
                                                                     />
                                                                 )
                                                             )}
-                                                            {!isImage && !isVideo && !isAudio && !isPdf(file.filename) && !isTextPreview(file.filename) && (
+                                                            {!isImage && !isVideo && !isAudio && !isPdf(file.filename) && !isOfficeDoc(file.filename) && !isTextPreview(file.filename) && (
                                                                 <p className="text-sm text-muted-foreground py-4">No preview available for this file type.</p>
                                                             )}
                                                         </div>

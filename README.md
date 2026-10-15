@@ -8,7 +8,11 @@ A fast, secure temporary clipboard for sharing text and files. Create a clip, sh
 - **Flexible Expiry** — 10 minutes, 1 hour, 1 day or 7 days
 - **Creator Controls** — the creating browser gets a private owner token to edit the text or delete the clip/files; nobody else can
 - **View Counter** — see how many times a clip was opened and when
-- **Syntax Highlighting** — Markdown preview, a highlighted Code view, and highlighted text-file previews
+- **Syntax Highlighting** — plain text by default, with Markdown and highlighted Code views, plus highlighted text-file previews
+- **Copy as Code Block** — one click copies the text wrapped in a Markdown fence
+- **Inline Previews** — PDFs render with pdf.js on every browser (including mobile), Word/Excel/PowerPoint files open in the Office web viewer
+- **Owner File Controls** — rename and reorder attached files from the creating browser
+- **Local History** — clips you created *and* clips you opened, with a Created/Opened filter; `?section=create|access|history` deep-links a tab
 - **QR Code & Share Sheet** — scan or natively share the clip link
 - **Image Lightbox** — full-screen image previews
 - **Keyboard Shortcuts** — `Ctrl/⌘ + Enter` creates a clip, `/` jumps to the access code
